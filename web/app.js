@@ -43,17 +43,11 @@
   const apiHeaders = { "ngrok-skip-browser-warning": "true", ...(apiConfig.headers || {}) };
   const numberFormat = new Intl.NumberFormat("vi-VN");
   const state = {
-    source: "stream",
-    cameraHidden: false,
     mqttClient: null,
     reportedConveyor: null,
     lastCommand: null,
     selectedSpeed: 255,
-    mqttConnected: false,
-    cameraLoaded: false,
-    streamUrl: null,
-    streamController: null,
-    frameObjectUrl: null
+    mqttConnected: false
   };
 
   const elements = {
@@ -67,14 +61,6 @@
     mqttLabel: document.querySelector("#mqtt-label"),
     mqttState: document.querySelector("#mqtt-state"),
     updatedAt: document.querySelector("#updated-at"),
-    cameraFeed: document.querySelector("#camera-feed"),
-    cameraPlaceholder: document.querySelector("#camera-placeholder"),
-    cameraMessage: document.querySelector("#camera-message"),
-    cameraDetail: document.querySelector("#camera-detail"),
-    cameraLive: document.querySelector("#camera-live"),
-    cameraSourceLabel: document.querySelector("#camera-source-label"),
-    cameraResolution: document.querySelector("#camera-resolution"),
-    cameraToggle: document.querySelector("#camera-toggle"),
     cameraState: document.querySelector("#camera-state"),
     camFps: document.querySelector("#cam-fps"),
     detectFps: document.querySelector("#detect-fps"),
@@ -103,126 +89,6 @@
     elements.mqttIndicator.dataset.state = status;
     elements.mqttLabel.textContent = label;
     elements.mqttState.textContent = `MQTT ${label.replace("MQTT ", "")}`;
-  }
-
-  function showCameraPlaceholder(message, detail) {
-    state.cameraLoaded = false;
-    elements.cameraFeed.hidden = true;
-    elements.cameraPlaceholder.hidden = false;
-    elements.cameraMessage.textContent = message;
-    elements.cameraDetail.textContent = detail;
-    elements.cameraLive.hidden = true;
-    elements.cameraResolution.textContent = "NO SIGNAL";
-  }
-
-  function updateCameraSource() {
-    const isYolo = state.source === "yolo";
-    elements.cameraSourceLabel.textContent = isYolo ? "YOLO INFERENCE" : "CAMERA RAW";
-    if (state.cameraHidden) {
-      showCameraPlaceholder("HÌNH CAMERA ĐANG ẨN", "Chỉ ẩn trên trang web; camera vẫn hoạt động");
-      return;
-    }
-    if (!apiBase) {
-      showCameraPlaceholder("ĐANG CHỜ CẤU HÌNH API", "Nhập link backend ở ô phía trên");
-      return;
-    }
-    const path = isYolo ? paths.yolo : paths.camera;
-    if (!path) {
-      showCameraPlaceholder("THIẾU ĐƯỜNG DẪN CAMERA", "Kiểm tra api.paths trong web/config.js");
-      return;
-    }
-    const nextUrl = `${apiBase}${path}`;
-    if (state.streamUrl === nextUrl && state.streamController) return;
-    showCameraPlaceholder("ĐANG KẾT NỐI CAMERA", "Đang mở luồng hình ảnh...");
-    startCameraStream(nextUrl);
-  }
-
-  function stopCameraStream() {
-    if (state.streamController) state.streamController.abort();
-    state.streamController = null;
-    state.streamUrl = null;
-    if (state.frameObjectUrl) {
-      URL.revokeObjectURL(state.frameObjectUrl);
-      state.frameObjectUrl = null;
-    }
-    elements.cameraFeed.removeAttribute("src");
-  }
-
-  function indexOfBytes(buffer, a, b, from) {
-    for (let i = from; i < buffer.length - 1; i += 1) {
-      if (buffer[i] === a && buffer[i + 1] === b) return i;
-    }
-    return -1;
-  }
-
-  function showFrame(bytes) {
-    const nextObjectUrl = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
-    const previous = state.frameObjectUrl;
-    state.frameObjectUrl = nextObjectUrl;
-    elements.cameraFeed.src = nextObjectUrl;
-    if (previous) URL.revokeObjectURL(previous);
-  }
-
-  // Doc luong MJPEG bang fetch (de gui duoc header ngrok), tach tung anh JPEG (FFD8...FFD9)
-  async function startCameraStream(url) {
-    stopCameraStream();
-    const controller = new AbortController();
-    state.streamController = controller;
-    state.streamUrl = url;
-    try {
-      const response = await fetch(url, { headers: apiHeaders, cache: "no-store", signal: controller.signal });
-      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-      const reader = response.body.getReader();
-      let buffer = new Uint8Array(0);
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const merged = new Uint8Array(buffer.length + value.length);
-        merged.set(buffer, 0);
-        merged.set(value, buffer.length);
-        buffer = merged;
-        let start = indexOfBytes(buffer, 0xff, 0xd8, 0);
-        while (start !== -1) {
-          const end = indexOfBytes(buffer, 0xff, 0xd9, start + 2);
-          if (end === -1) break;
-          showFrame(buffer.slice(start, end + 2));
-          buffer = buffer.slice(end + 2);
-          start = indexOfBytes(buffer, 0xff, 0xd8, 0);
-        }
-        if (start === -1 && buffer.length > 2) buffer = buffer.slice(-1);
-        if (buffer.length > 4 * 1024 * 1024) buffer = new Uint8Array(0);
-      }
-      throw new Error("Stream ended");
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      if (state.streamController === controller) {
-        state.streamController = null;
-        state.streamUrl = null;
-      }
-      if (!state.cameraHidden) {
-        showCameraPlaceholder("KHÔNG NHẬN ĐƯỢC HÌNH ẢNH", "Kiểm tra trạng thái camera và đường dẫn stream");
-        window.setTimeout(() => {
-          if (!state.cameraHidden && !state.streamController) updateCameraSource();
-        }, 3000);
-      }
-    }
-  }
-
-  function setCameraHidden(hidden) {
-    state.cameraHidden = hidden;
-    elements.cameraToggle.setAttribute("aria-pressed", String(hidden));
-    elements.cameraToggle.title = hidden ? "Hiện hình camera trên trang" : "Ẩn hình camera trên trang";
-    elements.cameraToggle.querySelector(".toggle-icon-hide").hidden = hidden;
-    elements.cameraToggle.querySelector(".toggle-icon-show").hidden = !hidden;
-    elements.cameraToggle.querySelector(".toggle-hide-label").hidden = hidden;
-    elements.cameraToggle.querySelector(".toggle-show-label").hidden = !hidden;
-
-    if (hidden) {
-      stopCameraStream();
-      showCameraPlaceholder("HÌNH CAMERA ĐANG ẨN", "Chỉ ẩn trên trang web; camera vẫn hoạt động");
-    } else {
-      updateCameraSource();
-    }
   }
 
   function updatePieChart(data) {
@@ -304,18 +170,12 @@
       elements.cameraState.textContent = data.camera_running ? "ONLINE" : "OFFLINE";
       elements.cameraState.dataset.state = data.camera_running ? "online" : "offline";
       elements.updatedAt.textContent = `CẬP NHẬT ${new Date().toLocaleTimeString("vi-VN", { hour12: false })}`;
-      if (!state.cameraHidden && !data.camera_running && !state.cameraLoaded) {
-        showCameraPlaceholder("CAMERA ĐANG TẮT", "Bật camera trong ứng dụng theo dõi");
-      }
     } catch (error) {
       if (requestBase !== apiBase) return;
       setApiState("offline", "API OFFLINE");
       elements.updatedAt.textContent = "KHÔNG NHẬN ĐƯỢC DỮ LIỆU";
       elements.cameraState.textContent = "OFFLINE";
       elements.cameraState.dataset.state = "offline";
-      if (!state.cameraHidden && !state.cameraLoaded) {
-        showCameraPlaceholder("KHÔNG KẾT NỐI ĐƯỢC API", "Kiểm tra địa chỉ API và kết nối mạng");
-      }
     }
   }
 
@@ -460,31 +320,6 @@
     });
   }
 
-  document.querySelectorAll(".source-button").forEach((button) => {
-    button.addEventListener("click", () => {
-      if (button.dataset.source === state.source) return;
-      state.source = button.dataset.source;
-      document.querySelectorAll(".source-button").forEach((item) => {
-        const selected = item === button;
-        item.classList.toggle("is-selected", selected);
-        item.setAttribute("aria-pressed", String(selected));
-      });
-      updateCameraSource();
-    });
-  });
-
-  elements.cameraFeed.addEventListener("load", () => {
-    if (state.cameraHidden) return;
-    state.cameraLoaded = true;
-    elements.cameraFeed.hidden = false;
-    elements.cameraPlaceholder.hidden = true;
-    elements.cameraLive.hidden = false;
-    elements.cameraResolution.textContent = state.source === "yolo" ? "YOLO STREAM" : "CAMERA STREAM";
-  });
-  elements.cameraFeed.addEventListener("error", () => {
-    if (state.cameraHidden) return;
-    showCameraPlaceholder("KHÔNG NHẬN ĐƯỢC HÌNH ẢNH", "Kiểm tra trạng thái camera và đường dẫn stream");
-  });
   elements.apiInput.value = apiBase;
   elements.apiForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -500,13 +335,10 @@
     saveApiBase(next);
     elements.apiInput.value = next;
     elements.apiHint.textContent = next ? `Đang dùng backend: ${next}` : "Đã xóa link backend";
-    stopCameraStream();
-    updateCameraSource();
     pollStatus();
   });
   if (apiBase) elements.apiHint.textContent = `Đang dùng backend: ${apiBase}`;
 
-  elements.cameraToggle.addEventListener("click", () => setCameraHidden(!state.cameraHidden));
   elements.stopButton.addEventListener("click", () => publishCommand("off"));
   elements.runButton.addEventListener("click", () => publishCommand("on"));
   document.querySelectorAll(".speed-option").forEach((button) => {
@@ -523,7 +355,6 @@
 
   updateClock();
   window.setInterval(updateClock, 1000);
-  updateCameraSource();
   pollStatus();
   window.setInterval(pollStatus, Math.max(500, Number(apiConfig.pollIntervalMs) || 1200));
   connectMqtt();
